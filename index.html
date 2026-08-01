@@ -7,6 +7,13 @@
   <meta name="theme-color" content="#0b0716">
   <meta name="description" content="Wizard's Chess — a browser chess duel where the pieces fight. Full rules, four difficulties, magical battle animations and a scoring system.">
   <title>Wizard's Chess</title>
+
+  <!-- Installable and playable with no network at all -->
+  <link rel="manifest" href="manifest.webmanifest">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Wizard's Chess">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+
   <link rel="stylesheet" href="css/style.css">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
 </head>
@@ -214,6 +221,15 @@
   <script src="js/sound.js"></script>
   <script src="js/score.js"></script>
   <script src="js/main.js"></script>
+
+  <script>
+    // Cache the game for offline play. Harmless when unsupported or on file://
+    if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('sw.js').catch(function () { /* offline play unavailable */ });
+      });
+    }
+  </script>
 </body>
 
 </html>
