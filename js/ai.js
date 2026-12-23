@@ -258,7 +258,12 @@
     return alpha;
   };
 
-  Searcher.prototype.rootSearch = function (game, depth, useQuiescence) {
+  /**
+   * `margin` keeps scores honest for every move within that distance of the
+   * best. Without it alpha-beta reports worse moves as ties, and a level that
+   * adds noise to the scores ends up choosing among them at random.
+   */
+  Searcher.prototype.rootSearch = function (game, depth, useQuiescence, margin) {
     var moves = this.orderMoves(game.generateMoves({ legal: true }), 0);
     var results = [];
     var alpha = -MATE * 2, beta = MATE * 2;
@@ -269,7 +274,7 @@
       game.unmakeMove(true);
       results.push({ move: m, score: score });
       if (this.timeUp()) break;
-      if (score > alpha) alpha = score;
+      if (score - (margin || 0) > alpha) alpha = score - (margin || 0);
     }
     results.sort(function (a, b) { return b.score - a.score; });
     return results;
@@ -292,7 +297,7 @@
 
     var ranked = null, reachedDepth = 0;
     for (var d = 1; d <= level.depth; d++) {
-      var r = searcher.rootSearch(game, d, level.quiescence);
+      var r = searcher.rootSearch(game, d, level.quiescence, level.noise ? level.noise * 2 + 1 : 0);
       if (searcher.aborted && ranked) break;
       ranked = r;
       reachedDepth = d;
