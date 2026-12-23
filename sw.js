@@ -50,7 +50,8 @@ self.addEventListener('activate', function (event) {
   event.waitUntil(
     caches.keys().then(function (keys) {
       return Promise.all(keys.map(function (key) {
-        return key === CACHE ? null : caches.delete(key);
+        // other games on the same address keep their own caches: only clear ours
+        return key === CACHE || key.indexOf('wizards-chess-') !== 0 ? null : caches.delete(key);
       }));
     }).then(function () { return self.clients.claim(); })
   );
