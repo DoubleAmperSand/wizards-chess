@@ -5,4 +5,6 @@ Thumbs.db
 .idea/
 
 # Local tooling
-node_modules/
+node_modules
+tools/package.json
+tools/package-lock.json

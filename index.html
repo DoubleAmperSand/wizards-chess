@@ -4,222 +4,144 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
-  <meta name="theme-color" content="#0b0716">
-  <meta name="description" content="Wizard's Chess — a browser chess duel where the pieces fight. Full rules, four difficulties, magical battle animations and a scoring system.">
+  <meta name="theme-color" content="#07080b">
+  <meta name="description" content="Wizard's Chess: carved stone armies in a firelit hall. Full chess rules, four opponents, and a cinematic battle for every capture.">
   <title>Wizard's Chess</title>
 
   <!-- Installable and playable with no network at all -->
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Wizard's Chess">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon-192.png">
 
   <link rel="stylesheet" href="css/style.css">
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>">
 </head>
 
 <body>
-  <canvas id="fx" aria-hidden="true"></canvas>
-  <div class="starfield" aria-hidden="true"></div>
+  <canvas id="stage" aria-label="Chess board"></canvas>
+  <div class="bars" aria-hidden="true"></div>
 
-  <div class="app">
-    <header class="topbar">
-      <div class="brand">
-        <div class="sigil" aria-hidden="true">
-          <svg viewBox="0 0 48 48">
-            <path d="M24 3l4.6 12.2L41 19l-9.6 8.4L33.6 41 24 34.2 14.4 41l2.2-13.6L7 19l12.4-3.8z" />
-          </svg>
-        </div>
-        <div class="brand-text">
-          <h1>Wizard's Chess</h1>
-          <p>Where the pieces fight back</p>
+  <header id="top">
+    <div class="foe">
+      <strong id="foeName">Wizard</strong>
+      <span id="status" role="status" aria-live="polite">Your move</span>
+      <div class="fallen" id="took" aria-label="Pieces you have taken"></div>
+    </div>
+    <div class="tally">
+      <strong id="score">0</strong>
+      <span id="combo">Muggle</span>
+    </div>
+  </header>
+
+  <footer id="bar">
+    <div class="fallen" id="lost" aria-label="Pieces you have lost"></div>
+    <nav>
+      <button id="btnUndo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5L3.5 9.5 8 14M4 9.500h9.500a5.5 5.5 0 010 11H9" /></svg>Undo</button>
+      <button id="btnHint"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20L15 9M17.5 3v3.500M17.5 9.500V13M12.5 8H16M19 8h2.500M7 4.500v2M7 9.500v-1M4.5 7h1M8.5 7h1" /></svg>Hint</button>
+      <button id="btnView"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="2.8" /></svg>View</button>
+      <button id="btnMenu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>Menu</button>
+    </nav>
+  </footer>
+
+  <div id="floaters" aria-hidden="true"></div>
+  <p id="card" aria-live="polite"></p>
+  <div id="title" aria-hidden="true"><span>Wizard&rsquo;s</span><span>Chess</span></div>
+  <button id="skip">Skip</button>
+
+  <section class="sheet side" id="choose" hidden>
+    <div class="panel">
+      <h1>Wizard&rsquo;s Chess</h1>
+      <p class="lead">Choose who sits across the board. Stronger opponents multiply every point you score.</p>
+      <div class="levels" id="levels" role="radiogroup" aria-label="Opponent"></div>
+      <button class="primary" id="begin">Begin the duel</button>
+    </div>
+  </section>
+
+  <section class="sheet side" id="end" hidden>
+    <div class="panel scroll">
+      <h2 id="endTitle">Checkmate</h2>
+      <p class="lead" id="endWhy"></p>
+      <p class="big"><strong id="endScore">0</strong><span id="endRank"></span></p>
+      <dl class="figures" id="endStats"></dl>
+      <h3>Best at this level</h3>
+      <ol class="table" id="endFame"></ol>
+      <button class="primary" id="again">Play again</button>
+      <button class="plain" id="other">Choose another opponent</button>
+    </div>
+  </section>
+
+  <section class="sheet centre" id="ascend" hidden>
+    <div class="panel">
+      <h2>What does the pawn become?</h2>
+      <div class="choices"></div>
+    </div>
+  </section>
+
+  <section class="sheet drawer" id="menu" hidden>
+    <div class="panel">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-tab="tabGame" aria-selected="true">Duel</button>
+        <button role="tab" data-tab="tabSet" aria-selected="false">Settings</button>
+        <button role="tab" data-tab="tabHow" aria-selected="false">Rules</button>
+        <button class="shut" data-close="menu" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="tab scroll" id="tabGame">
+        <ol class="table moves" id="moves"></ol>
+        <h3>Best against the <span id="fameLevel">Wizard</span></h3>
+        <ol class="table" id="fame"></ol>
+        <div class="stack">
+          <button class="plain" id="mFlip">Turn the board around</button>
+          <button class="plain" id="mFilm">Watch the opening again</button>
+          <button class="plain" id="mNew">Abandon this duel and start another</button>
         </div>
       </div>
 
-      <div class="hud">
-        <div class="hud-chip">
-          <span class="label">Score</span>
-          <strong id="scoreValue">0</strong>
-        </div>
-        <div class="hud-chip" id="comboChip">
-          <span class="label">Combo</span>
-          <strong id="comboValue">×1</strong>
-        </div>
-        <div class="hud-chip ghost">
-          <span class="label">Best</span>
-          <strong id="bestValue">0</strong>
-        </div>
-        <div class="hud-actions">
-          <button id="btnSound" class="icon-btn" title="Sound (on/off)" aria-pressed="true">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <path d="M4 9v6h4l5 4V5L8 9H4z" />
-              <path class="wave" d="M16.5 8.5a5 5 0 010 7M19 6a8.5 8.5 0 010 12" />
-            </svg>
-            <span class="sr-only">Toggle sound</span>
-          </button>
-          <button id="btnSettings" class="icon-btn" title="Settings">
-            <svg viewBox="0 0 24 24" aria-hidden="true">
-              <circle cx="12" cy="12" r="3.2" />
-              <path d="M12 2.5l1.4 2.7 3-.6.4 3 2.7 1.4-1.7 2.5 1.7 2.5-2.7 1.4-.4 3-3-.6L12 21.5l-1.4-2.7-3 .6-.4-3L4.5 15l1.7-2.5L4.5 10l2.7-1.4.4-3 3 .6z" />
-            </svg>
-            <span class="sr-only">Settings</span>
-          </button>
-        </div>
+      <div class="tab scroll" id="tabSet" hidden>
+        <fieldset>
+          <legend>Battle scenes</legend>
+          <div class="seg"><button data-set="scenes" data-value="full">Full cut scenes</button><button data-set="scenes" data-value="quick">Quick, from the board</button></div>
+        </fieldset>
+        <fieldset>
+          <legend>Picture quality</legend>
+          <div class="seg"><button data-set="quality" data-value="auto">Automatic</button><button data-set="quality" data-value="high">High</button><button data-set="quality" data-value="medium">Medium</button><button data-set="quality" data-value="low">Low</button></div>
+        </fieldset>
+        <fieldset>
+          <legend>Flashes of light</legend>
+          <div class="seg"><button data-set="calm" data-value="false">On</button><button data-set="calm" data-value="true">Off</button></div>
+        </fieldset>
+        <label class="check"><input type="checkbox" id="optOpening"><span>Play the opening film when the game starts</span></label>
+        <label class="check"><input type="checkbox" id="optSound"><span>Sound</span></label>
       </div>
-    </header>
 
-    <main class="layout">
-      <section class="board-area">
-        <div class="tray tray-top">
-          <div class="tray-side">
-            <span class="tray-label">Their fallen</span>
-            <div class="taken-row" id="takenByPlayer"></div>
-          </div>
-          <span class="advantage" id="advantage">Material even</span>
-        </div>
-
-        <div class="board-frame" id="boardFrame">
-          <div class="board" id="board">
-            <div class="squares" id="squares"></div>
-            <div class="pieces" id="pieces"></div>
-          </div>
-          <div class="floats" id="floats"></div>
-          <div class="promo" id="promo" hidden></div>
-        </div>
-
-        <div class="tray tray-bottom">
-          <div class="tray-side">
-            <span class="tray-label">Your fallen</span>
-            <div class="taken-row" id="takenByEngine"></div>
-          </div>
-        </div>
-      </section>
-
-      <aside class="panel">
-        <div class="card status-card" id="statusCard">
-          <div class="status-head">
-            <span class="turn-dot you" id="turnDot"></span>
-            <p id="statusText">Your move, wizard.</p>
-            <span class="thinking" id="thinking" hidden>
-              <i></i><i></i><i></i>
-            </span>
-          </div>
-          <div class="status-meta">
-            <div>
-              <span class="k">Opponent</span>
-              <strong id="levelName">Wizard</strong>
-              <em id="levelBlurb">Solid, sees one step ahead.</em>
-            </div>
-            <div class="rank-badge">
-              <span class="k">Rank</span>
-              <strong id="rankValue">Muggle</strong>
-            </div>
-          </div>
-        </div>
-
-        <div class="card controls">
-          <button id="btnNew" class="btn primary">New duel</button>
-          <button id="btnHint" class="btn">Hint <span class="cost">−120</span></button>
-          <button id="btnUndo" class="btn">Undo <span class="cost">−90</span></button>
-          <button id="btnFlip" class="btn">Flip</button>
-          <button id="btnRules" class="btn subtle">How to play</button>
-        </div>
-
-        <div class="card moves-card">
-          <h2>Chronicle</h2>
-          <ol class="move-list" id="moveList"></ol>
-        </div>
-
-        <div class="card scores-card">
-          <h2>Hall of fame</h2>
-          <ol class="score-list" id="panelScores"></ol>
-        </div>
-      </aside>
-    </main>
-  </div>
-
-  <div id="dragLayer" class="drag-layer"></div>
-
-  <!-- Start / difficulty -->
-  <div class="modal" id="startModal" hidden>
-    <div class="modal-card wide">
-      <h2 class="modal-title">Choose your opponent</h2>
-      <p class="modal-sub">Tougher opponents multiply every point you score.</p>
-      <div class="levels" id="startLevels"></div>
-      <div class="modal-actions">
-        <button class="btn primary big" id="btnBegin">Begin the duel</button>
+      <div class="tab scroll prose" id="tabHow" hidden>
+        <p>Ordinary chess, every rule included. You command the pale stone and move first.</p>
+        <p><b>Moving.</b> Tap a piece, then a lit square, or drag it there. Drag the floor to look around, pinch to come closer, and tap View to change seat.</p>
+        <p><b>Battles.</b> Every capture is fought. Tap Skip to jump to the outcome, or switch to quick battles in Settings.</p>
+        <p><b>Scoring.</b> Captures pay, and a run of captures without a loss pays up to three times as much. Checks, castling, promotion, en passant and quick wins add more. Losing a piece costs points and ends the run. A hint costs 120 and an undo 90.</p>
       </div>
     </div>
-  </div>
+  </section>
 
-  <!-- Game over -->
-  <div class="modal" id="gameOver" hidden>
-    <div class="modal-card">
-      <h2 class="over-title" id="overTitle">Victory!</h2>
-      <p class="modal-sub" id="overReason"></p>
-      <div class="stats" id="overStats"></div>
-      <p class="placement" id="overPlacement"></p>
-      <h3 class="mini-head">Hall of fame</h3>
-      <ol class="score-list" id="overScores"></ol>
-      <div class="modal-actions">
-        <button class="btn primary" id="btnRematch">Rematch</button>
-        <button class="btn" id="btnChangeLevel">Change opponent</button>
-      </div>
-    </div>
-  </div>
+  <section id="gate">
+    <h1><span>Wizard&rsquo;s</span><span>Chess</span></h1>
+    <p id="loading" role="status">Opening the doors</p>
+    <button class="primary" id="enter" hidden>Enter the hall</button>
+  </section>
 
-  <!-- Settings -->
-  <div class="modal" id="settings" hidden>
-    <div class="modal-card">
-      <h2 class="modal-title">Settings</h2>
-      <label class="switch">
-        <input type="checkbox" id="optSound" checked>
-        <span class="track"></span>
-        <span class="switch-text"><strong>Sound</strong><em>Spell impacts and fanfares</em></span>
-      </label>
-      <label class="switch">
-        <input type="checkbox" id="optEffects" checked>
-        <span class="track"></span>
-        <span class="switch-text"><strong>Battle effects</strong><em>Sparks, shockwaves and screen shake</em></span>
-      </label>
-      <label class="switch">
-        <input type="checkbox" id="optAmbient" checked>
-        <span class="track"></span>
-        <span class="switch-text"><strong>Ambient motes</strong><em>Floating embers in the background</em></span>
-      </label>
-      <div class="modal-actions">
-        <button class="btn primary" data-close="settings">Done</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Rules -->
-  <div class="modal" id="rules" hidden>
-    <div class="modal-card">
-      <h2 class="modal-title">How to play</h2>
-      <div class="prose">
-        <p>Standard chess, standard rules — castling, en passant, promotion, stalemate and
-          all the draws. You command the ivory army and always move first.</p>
-        <p><strong>Moving.</strong> Tap a piece to see its legal squares, then tap the destination.
-          On a desktop you can drag pieces instead.</p>
-        <p><strong>Scoring.</strong> Every capture pays out, and the payout grows while you keep taking
-          pieces without losing one — a combo tops out at ×3. Checks, castling, promotion and
-          en passant all pay a bonus, and finishing quickly pays more. Losing a piece costs you
-          points and resets the combo. Harder opponents multiply everything.</p>
-        <p><strong>Charms.</strong> A hint costs 120 points; turning back time with undo costs 90.</p>
-      </div>
-      <div class="modal-actions">
-        <button class="btn primary" data-close="rules">Understood</button>
-      </div>
-    </div>
-  </div>
-
+  <script src="vendor/three.js"></script>
   <script src="js/engine.js"></script>
-  <script src="js/pieces.js"></script>
   <script src="js/ai.js"></script>
+  <script src="js/score.js"></script>
+  <script src="js/models.js"></script>
+  <script src="js/stage.js"></script>
+  <script src="js/world.js"></script>
+  <script src="js/statues.js"></script>
   <script src="js/fx.js"></script>
   <script src="js/sound.js"></script>
-  <script src="js/score.js"></script>
+  <script src="js/cinema.js"></script>
   <script src="js/main.js"></script>
 
   <script>

@@ -4,7 +4,7 @@
 (function (global) {
   'use strict';
 
-  var E = global.WC.Engine;
+  var NAMES = { 1: 'Pawn', 2: 'Knight', 3: 'Bishop', 4: 'Rook', 5: 'Queen', 6: 'King' };
   var STORE_KEY = 'wizards-chess.scores.v1';
   var PREFS_KEY = 'wizards-chess.prefs.v1';
 
@@ -61,7 +61,7 @@
     var combo = this.comboMultiplier();
     var base = CAPTURE_POINTS[pieceType] || 0;
     var points = base * this.multiplier * combo;
-    return this.award(points, 'Captured ' + global.WC.Pieces.NAMES[pieceType], { combo: combo });
+    return this.award(points, 'Captured ' + NAMES[pieceType], { combo: combo });
   };
 
   /** Player lost a piece — breaks the streak and costs points. */
@@ -69,7 +69,7 @@
     this.losses++;
     this.streak = 0;
     var base = CAPTURE_POINTS[pieceType] || 0;
-    return this.award(-base * LOSS_PENALTY, 'Lost ' + global.WC.Pieces.NAMES[pieceType]);
+    return this.award(-base * LOSS_PENALTY, 'Lost ' + NAMES[pieceType]);
   };
 
   Score.prototype.onCheck = function () {
@@ -153,6 +153,7 @@
   }
 
   global.WC.Score = {
+    NAMES: NAMES,
     Score: Score,
     CAPTURE_POINTS: CAPTURE_POINTS,
     RANKS: RANKS,

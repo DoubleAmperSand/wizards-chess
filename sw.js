@@ -8,21 +8,30 @@
  *
  * Bump CACHE whenever a file below changes.
  */
-var CACHE = 'wizards-chess-v1';
+var CACHE = 'wizards-chess-v2';
 
 var ASSETS = [
   './',
   './index.html',
   './manifest.webmanifest',
   './css/style.css',
+  './vendor/three.js',
   './js/engine.js',
-  './js/pieces.js',
   './js/ai.js',
+  './js/worker.js',
+  './js/score.js',
+  './js/models.js',
+  './js/stage.js',
+  './js/world.js',
+  './js/statues.js',
   './js/fx.js',
   './js/sound.js',
-  './js/score.js',
+  './js/cinema.js',
   './js/main.js',
-  './js/worker.js',
+  './fonts/fell.woff2',
+  './fonts/fell-italic.woff2',
+  './fonts/alegreya-400.woff2',
+  './fonts/alegreya-700.woff2',
   './icons/icon-180.png',
   './icons/icon-192.png',
   './icons/icon-512.png',

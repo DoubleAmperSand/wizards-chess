@@ -1,1162 +1,224 @@
 /*
- * Wizard's Chess — application shell.
- * Board rendering, input (tap + drag), battle choreography, scoring and flow.
+ * Wizard's Chess - game flow, input and interface.
+ * The rules live in engine.js, the pictures in stage/world/statues/cinema.
  */
 (function (global) {
   'use strict';
 
-  var E = global.WC.Engine;
-  var AI = global.WC.AI;
-  var FX = global.WC.FX;
-  var Snd = global.WC.Sound;
-  var Pieces = global.WC.Pieces;
-  var ScoreLib = global.WC.Score;
-
-  var $ = function (sel, root) { return (root || document).querySelector(sel); };
-  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
-  var wait = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
-
-  var PLAYER = E.WHITE;
-  var ENGINE_SIDE = E.BLACK;
+  var WC = global.WC, T = global.THREE, E = WC.Engine, AI = WC.AI, Stage = WC.Stage, World = WC.World, Statues = WC.Statues, FX = WC.FX, Cine = WC.Cinema, Snd = WC.Sound, ScoreLib = WC.Score;
+  var $ = function (s, r) { return (r || document).querySelector(s); }, $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+  var PLAYER = E.WHITE, FOE = E.BLACK, NAMES = ScoreLib.NAMES;
 
   var App = {
-    game: null,
-    level: AI.DIFFICULTIES[1],
-    score: null,
-    selected: -1,
-    targets: [],
-    busy: false,
-    flipped: false,
-    over: false,
-    pieceSeq: 0,
-    bySquare: {},        // 0x88 square -> piece record
-    prefs: { sound: true, effects: true, ambient: true },
-    lastMove: null,
-    pendingPromotion: null,
-    turnToken: 0,
-    history: [],         // { san, colour, number }
-    capturedByPlayer: [],
-    capturedByEngine: []
+    game: null, level: AI.DIFFICULTIES[1], score: null, on: {}, selected: -1, targets: [], busy: false, over: false, started: false, token: 0, last: null, history: [], took: [], lost: [], startFen: null, images: {},
+    prefs: { sound: true, scenes: 'full', opening: true, quality: 'auto', calm: false }
   };
+  var file = E.fileOf, rank = E.rankOf, X = function (sq) { return file(sq) - 3.5; }, Z = function (sq) { return rank(sq) - 3.5; };
 
-  /* ------------------------------------------------------------ elements */
-  var el = {};
-
-  function cacheElements() {
-    el.board = $('#board');
-    el.squares = $('#squares');
-    el.pieces = $('#pieces');
-    el.frame = $('#boardFrame');
-    el.floats = $('#floats');
-    el.promo = $('#promo');
-    el.dragLayer = $('#dragLayer');
-    el.status = $('#statusText');
-    el.statusCard = $('#statusCard');
-    el.turnDot = $('#turnDot');
-    el.scoreValue = $('#scoreValue');
-    el.comboValue = $('#comboValue');
-    el.bestValue = $('#bestValue');
-    el.rankValue = $('#rankValue');
-    el.moveList = $('#moveList');
-    el.takenByPlayer = $('#takenByPlayer');
-    el.takenByEngine = $('#takenByEngine');
-    el.advantage = $('#advantage');
-    el.levelName = $('#levelName');
-    el.levelBlurb = $('#levelBlurb');
-    el.thinking = $('#thinking');
+  /* --------------------------------------------------------------- pieces */
+  function list() { return Object.keys(App.on).map(function (k) { return App.on[k]; }); }
+  function sync() { Cine.actors(list()); }
+  function stand(type, colour, sq) { var s = new Statues.Statue(type, colour); s.place(X(sq), Z(sq)); App.on[sq] = s; return s; }
+  /** Rebuild the board from the rules engine, reusing statues where possible. */
+  function setBoard() {
+    Cine.clearWreck(); Statues.heaps.slice().forEach(function (h) { h.dispose(); }); FX.clear(); var pool = list(); App.on = {};
+    App.game.pieces().forEach(function (p) { var i = pool.findIndex(function (s) { return s.type === p.type && s.colour === p.colour; }); if (i >= 0) { var s = pool.splice(i, 1)[0]; s.reset().place(X(p.sq), Z(p.sq)); App.on[p.sq] = s; } else stand(p.type, p.colour, p.sq); });
+    pool.forEach(function (s) { s.dispose(); }); sync(); paint();
   }
 
-  /* --------------------------------------------------------------- board */
+  /* ---------------------------------------------------------- highlights */
+  function mark(sq, type, k) { World.mark(file(sq), rank(sq), type, k); }
+  function paint() {
+    World.clearMarks(); if (App.last) { mark(App.last.from, 4, 0.7); mark(App.last.to, 4, 1); }
+    if (App.started && App.game.inCheck(App.game.turn)) mark(App.game.kings[App.game.turn], 5);
+    if (App.selected >= 0) { App.targets.forEach(function (m) { mark(m.to, m.captured ? 3 : 2); }); mark(App.selected, 1); }
+  }
+  function lift(sq, on) { var s = App.on[sq]; if (!s) return; Stage.run(0.22, function (k) { var v = on ? k : 1 - k; s.eyes(v); s.glow(0.55 * v, [1, 0.66, 0.3]); }, 'out', { real: true }); }
+  function select(sq) { if (App.selected >= 0) lift(App.selected, false); App.selected = sq; App.targets = App.game.movesFrom(sq); lift(sq, true); paint(); }
+  function deselect(quiet) { if (App.selected >= 0 && !quiet) lift(App.selected, false); App.selected = -1; App.targets = []; paint(); }
 
-  function buildBoard() {
-    el.squares.innerHTML = '';
-    for (var rank = 0; rank < 8; rank++) {
-      for (var file = 0; file < 8; file++) {
-        var sq = E.sq0x88(file, rank);
-        var d = document.createElement('div');
-        d.className = 'square ' + ((file + rank) % 2 === 0 ? 'light' : 'dark');
-        d.dataset.sq = sq;
-        if (file === 0) {
-          var r = document.createElement('span');
-          r.className = 'sq-label rank';
-          r.textContent = 8 - rank;
-          d.appendChild(r);
-        }
-        if (rank === 7) {
-          var f = document.createElement('span');
-          f.className = 'sq-label file';
-          f.textContent = 'abcdefgh'[file];
-          d.appendChild(f);
-        }
-        el.squares.appendChild(d);
-      }
-    }
+  /* --------------------------------------------------------------- moving */
+  async function play(move, mine) {
+    App.busy = true; var a = App.on[move.from], from = App.selected; deselect(from === move.from); if (a) a.glow(0); if (!a) { App.busy = false; return; } var token = App.token;
+    var san = App.game.toSan(move), us = App.game.turn, capSq = move.flags.indexOf('e') >= 0 ? move.to + (us === E.WHITE ? 16 : -16) : move.to, v = move.captured ? App.on[capSq] : null;
+    Cine.quick = App.prefs.scenes === 'quick'; Cine.calm = App.prefs.calm; World.clearMarks(); chrome(false);
+    if (move.flags === 'k' || move.flags === 'q') { var ks = move.flags === 'k', base = us === E.WHITE ? 112 : 0, rf = base + (ks ? 7 : 0), rt = base + (ks ? 5 : 3), r = App.on[rf]; await Cine.castle(a, X(move.to), r, X(rt)); delete App.on[rf]; App.on[rt] = r; }
+    else if (v) await Cine.battle(a, v, { x: X(move.to), z: Z(move.to) });
+    else await Cine.glide(a, X(move.to), Z(move.to));
+    if (token !== App.token) return;
+    delete App.on[move.from]; if (v) delete App.on[capSq]; App.on[move.to] = a; sync();
+    if (move.promotion) { var risen = new Statues.Statue(move.promotion, us); await Cine.promote(a, risen); if (token !== App.token) { risen.dispose(); return; } App.on[move.to] = risen; sync(); }
+
+    App.game.makeMove(move); App.last = move; App.history.push(san); if (v) (mine ? App.took : App.lost).push(v.type);
+    points(move, v, mine, san); paint(); trays(); chronicle(); hud();
+    var end = App.game.result(); if (end) { await finish(end); return; }
+    if (App.game.inCheck(App.game.turn)) { Snd.play('check'); var k = App.on[App.game.kings[App.game.turn]]; k.eyes(1.4); Stage.run(1.4, function (q) { k.eyes(1.4 * (1 - q)); }, 'in'); Cine.cam.shake = 0.03; say('Check', 'danger'); }
+    App.busy = false; chrome(true); status(); if (App.game.turn === FOE) foe();
+  }
+  function points(move, v, mine, san) {
+    var got = 0, S = App.score, add = function (e) { if (e) got += e.points; };
+    if (!mine) { if (v) { add(S.onLoss(v.type)); if (got) floater(move.to, String(got), 'loss'); } return; }
+    S.moves++; if (v) add(S.onCapture(v.type)); if (move.flags.indexOf('e') >= 0) add(S.onSpecial('enpassant')); if (move.flags === 'k' || move.flags === 'q') add(S.onSpecial('castle')); if (move.promotion) add(S.onSpecial('promotion')); if (/[+#]/.test(san)) add(S.onCheck());
+    if (got) { floater(move.to, '+' + got, 'gain'); Snd.play('coin', S.streak); }
+  }
+  async function finish(end) {
+    App.over = true; var won = end.winner === PLAYER, draw = end.winner === 0, loser = won ? FOE : PLAYER;
+    if (end.type === 'checkmate') {
+      var ksq = App.game.kings[loser], king = App.on[ksq], hunters = list().filter(function (s) { return s.colour !== loser && Math.hypot(s.root.position.x - X(ksq), s.root.position.z - Z(ksq)) < 9 && s.type !== 6; }).slice(0, 8);
+      World.clearMarks(); chrome(false); if (App.prefs.scenes !== 'off') { await Stage.wait(0.35); await Cine.checkmate(king, hunters, won); delete App.on[ksq]; sync(); }
+    } else Snd.play('bell');
+    App.score.onGameEnd(end, PLAYER); hud(); App.busy = false; results(end, won, draw);
   }
 
-  function squareEl(sq) {
-    return el.squares.querySelector('[data-sq="' + sq + '"]');
-  }
-
-  function transformFor(sq) {
-    var t = 'translate(' + (E.fileOf(sq) * 100) + '%,' + (E.rankOf(sq) * 100) + '%)';
-    return App.flipped ? t + ' rotate(180deg)' : t;
-  }
-
-  function placePiece(rec) {
-    rec.el.style.transform = transformFor(rec.sq);
-  }
-
-  function createPiece(type, colour, sq) {
-    var node = document.createElement('div');
-    node.className = 'piece ' + (colour === E.WHITE ? 'white' : 'black');
-    node.dataset.id = 'p' + (++App.pieceSeq);
-    node.innerHTML = Pieces.svg(type, colour);
-    var rec = { el: node, sq: sq, type: type, colour: colour, id: node.dataset.id };
-    node.style.transform = transformFor(sq);
-    el.pieces.appendChild(node);
-    App.bySquare[sq] = rec;
-    return rec;
-  }
-
-  function renderAllPieces() {
-    el.pieces.innerHTML = '';
-    App.bySquare = {};
-    App.pieceSeq = 0;
-    App.game.pieces().forEach(function (p) { createPiece(p.type, p.colour, p.sq); });
-  }
-
-  function refreshTransforms() {
-    Object.keys(App.bySquare).forEach(function (sq) { placePiece(App.bySquare[sq]); });
-  }
-
-  /* ------------------------------------------------------------ highlights */
-
-  function clearHighlights() {
-    $$('.square', el.squares).forEach(function (s) {
-      s.classList.remove('is-selected', 'is-target', 'is-capture', 'is-check', 'is-last');
-    });
-    $$('.piece', el.pieces).forEach(function (p) { p.classList.remove('is-selected'); });
-  }
-
-  function paintLastMove() {
-    if (!App.lastMove) return;
-    var a = squareEl(App.lastMove.from), b = squareEl(App.lastMove.to);
-    if (a) a.classList.add('is-last');
-    if (b) b.classList.add('is-last');
-  }
-
-  function paintCheck() {
-    if (App.game.inCheck(App.game.turn)) {
-      var k = squareEl(App.game.kings[App.game.turn]);
-      if (k) k.classList.add('is-check');
-    }
-  }
-
-  function showTargets(sq) {
-    clearHighlights();
-    paintLastMove();
-    paintCheck();
-    App.selected = sq;
-    App.targets = App.game.movesFrom(sq);
-    var s = squareEl(sq);
-    if (s) s.classList.add('is-selected');
-    var rec = App.bySquare[sq];
-    if (rec) rec.el.classList.add('is-selected');
-    App.targets.forEach(function (m) {
-      var t = squareEl(m.to);
-      if (!t) return;
-      t.classList.add(m.captured ? 'is-capture' : 'is-target');
-    });
-  }
-
-  function deselect() {
-    App.selected = -1;
-    App.targets = [];
-    clearHighlights();
-    paintLastMove();
-    paintCheck();
-  }
-
-  /* ------------------------------------------------------------- geometry */
-
-  function centreInViewport(sq) {
-    var s = squareEl(sq);
-    var r = s.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2, rect: r };
-  }
-
-  function centreInFrame(sq) {
-    var s = squareEl(sq).getBoundingClientRect();
-    var f = el.frame.getBoundingClientRect();
-    return { x: s.left - f.left + s.width / 2, y: s.top - f.top + s.height / 2, size: s.width };
-  }
-
-  /* ------------------------------------------------------------ animation */
-
-  function delta(from, to) {
-    return { dx: E.fileOf(to) - E.fileOf(from), dy: E.rankOf(to) - E.rankOf(from) };
-  }
-
-  function T(from, fx, fy, extra) {
-    var x = (E.fileOf(from) + (fx || 0)) * 100;
-    var y = (E.rankOf(from) + (fy || 0)) * 100;
-    var t = 'translate(' + x + '%,' + y + '%)';
-    if (App.flipped) t += ' rotate(180deg)';
-    return t + (extra ? ' ' + extra : '');
-  }
-
-  function animate(node, frames, options) {
-    if (!node.animate) return Promise.resolve();
-    var anim = node.animate(frames, Object.assign({ fill: 'forwards' }, options));
-    return anim.finished.catch(function () { }).then(function () { try { anim.cancel(); } catch (e) { } });
-  }
-
-  function speed(ms) {
-    return App.prefs.effects ? ms : Math.round(ms * 0.35);
-  }
-
-  function trailAlong(fromSq, toSq, duration, palette) {
-    if (!App.prefs.effects) return;
-    var a = centreInViewport(fromSq), b = centreInViewport(toSq);
-    var steps = Math.max(4, Math.round(duration / 34));
-    for (var i = 0; i < steps; i++) {
-      (function (i) {
-        setTimeout(function () {
-          var f = i / steps;
-          FX.trail(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, { palette: palette, count: 2 });
-        }, (duration / steps) * i);
-      })(i);
-    }
-  }
-
-  function paletteFor(colour) { return colour === E.WHITE ? 'gold' : 'violet'; }
-
-  /* A quiet move: the piece lifts, drifts and settles. */
-  async function animateGlide(rec, move) {
-    var isKnight = rec.type === E.KNIGHT;
-    var d = delta(move.from, move.to);
-    var dur = speed(isKnight ? 420 : 340);
-    rec.el.classList.add('is-moving');
-    Snd.play(isKnight ? 'lift' : 'slide');
-    trailAlong(move.from, move.to, dur, paletteFor(rec.colour));
-
-    var arc = isKnight ? -0.42 : -0.12;
-    await animate(rec.el, [
-      { transform: T(move.from, 0, 0, 'scale(1)'), offset: 0 },
-      { transform: T(move.from, d.dx * 0.5, d.dy * 0.5 + arc, 'scale(1.16)'), offset: 0.55 },
-      { transform: T(move.to, 0, 0, 'scale(1)'), offset: 1 }
-    ], { duration: dur, easing: 'cubic-bezier(.25,.9,.3,1)' });
-
-    rec.el.classList.remove('is-moving');
-    rec.el.style.transform = transformFor(move.to);
-    Snd.play('move');
-    var c = centreInViewport(move.to);
-    FX.shockwave(c.x, c.y, { to: c.rect.width * 0.55, life: 0.34, width: 2, alpha: 0.4, colour: rec.colour === E.WHITE ? '#ffd479' : '#c79bff' });
-  }
-
-  /* A capture at range: the piece hurls a bolt of magic first. */
-  async function animateRangedKill(attacker, defender, move) {
-    var pal = paletteFor(attacker.colour);
-    var boltColour = attacker.colour === E.WHITE ? '#ffc46b' : '#b98cff';
-    attacker.el.classList.add('is-casting');
-    var d = delta(move.from, move.to);
-
-    await animate(attacker.el, [
-      { transform: T(move.from, 0, 0, 'scale(1)') },
-      { transform: T(move.from, -d.dx * 0.12, -d.dy * 0.12, 'scale(1.1)') }
-    ], { duration: speed(200), easing: 'ease-out' });
-
-    var a = centreInViewport(move.from), b = centreInViewport(move.to);
-    Snd.play('lift');
-    for (var i = 0; i < 3; i++) {
-      setTimeout(function () { FX.bolt(a.x, a.y, b.x, b.y, { colour: boltColour, jitter: 14 + Math.random() * 12 }); }, i * 45);
-    }
-    FX.burst(a.x, a.y, { count: 14, palette: pal, gravity: 0, drag: 3, maxSpeed: 240 });
-    await wait(speed(200));
-
-    await impact(attacker, defender, move, { melee: false });
-
-    attacker.el.classList.remove('is-casting');
-    attacker.el.classList.add('is-moving');
-    trailAlong(move.from, move.to, speed(320), pal);
-    await animate(attacker.el, [
-      { transform: T(move.from, -d.dx * 0.12, -d.dy * 0.12, 'scale(1.1)') },
-      { transform: T(move.to, 0, 0, 'scale(1)') }
-    ], { duration: speed(320), easing: 'cubic-bezier(.3,.9,.3,1)' });
-    attacker.el.classList.remove('is-moving');
-    attacker.el.style.transform = transformFor(move.to);
-  }
-
-  /* A capture in close quarters: wind up, charge, collide. */
-  async function animateMeleeKill(attacker, defender, move) {
-    var d = delta(move.from, move.to);
-    var pal = paletteFor(attacker.colour);
-    var isKnight = attacker.type === E.KNIGHT;
-    attacker.el.classList.add('is-attacking');
-
-    // wind up
-    await animate(attacker.el, [
-      { transform: T(move.from, 0, 0, 'scale(1)') },
-      { transform: T(move.from, -d.dx * 0.22, -d.dy * 0.22, 'scale(1.05)') }
-    ], { duration: speed(170), easing: 'cubic-bezier(.3,0,.7,1)' });
-
-    // charge
-    Snd.play('lift');
-    trailAlong(move.from, move.to, speed(180), pal);
-    var lunge = isKnight
-      ? [
-        { transform: T(move.from, -d.dx * 0.22, -d.dy * 0.22, 'scale(1.05)') },
-        { transform: T(move.from, d.dx * 0.45, d.dy * 0.45 - 0.5, 'scale(1.3)'), offset: 0.5 },
-        { transform: T(move.from, d.dx * 0.82, d.dy * 0.82, 'scale(1.2)') }
-      ]
-      : [
-        { transform: T(move.from, -d.dx * 0.22, -d.dy * 0.22, 'scale(1.05)') },
-        { transform: T(move.from, d.dx * 0.82, d.dy * 0.82, 'scale(1.18)') }
-      ];
-    await animate(attacker.el, lunge, { duration: speed(190), easing: 'cubic-bezier(.6,0,.9,.4)' });
-
-    await impact(attacker, defender, move, { melee: true });
-
-    // recoil then settle
-    await animate(attacker.el, [
-      { transform: T(move.from, d.dx * 0.82, d.dy * 0.82, 'scale(1.18)') },
-      { transform: T(move.from, d.dx * 0.66, d.dy * 0.66, 'scale(1.08)'), offset: 0.35 },
-      { transform: T(move.to, 0, 0, 'scale(1)') }
-    ], { duration: speed(320), easing: 'cubic-bezier(.2,.8,.3,1)' });
-
-    attacker.el.classList.remove('is-attacking');
-    attacker.el.style.transform = transformFor(move.to);
-  }
-
-  /* Shared impact beat: flash, sparks, shake, and the loser shatters. */
-  async function impact(attacker, defender, move, opts) {
-    var c = centreInViewport(move.to);
-    var pal = paletteFor(attacker.colour);
-    Snd.play('clash');
-    FX.shockwave(c.x, c.y, { to: c.rect.width * 1.5, life: 0.5, width: 6, colour: attacker.colour === E.WHITE ? '#ffd479' : '#c79bff' });
-    FX.burst(c.x, c.y, { count: 34, palette: pal, shape: 'streak', maxSpeed: 620, gravity: 300 });
-    FX.shake(el.frame, opts.melee ? 9 : 6, 420);
-
-    var flash = document.createElement('div');
-    flash.className = 'impact-flash';
-    var pos = centreInFrame(move.to);
-    flash.style.left = pos.x + 'px';
-    flash.style.top = pos.y + 'px';
-    flash.style.width = flash.style.height = pos.size * 2.2 + 'px';
-    el.floats.appendChild(flash);
-    setTimeout(function () { flash.remove(); }, 500);
-
-    if (defender) {
-      defender.el.classList.add('is-dying');
-      var back = opts.melee ? 0.2 : 0.12;
-      var d = delta(move.from, move.to);
-      await animate(defender.el, [
-        { transform: T(move.to, 0, 0, 'scale(1)'), opacity: 1 },
-        { transform: T(move.to, d.dx * back, d.dy * back, 'scale(1.12) rotate(' + (d.dx >= 0 ? 14 : -14) + 'deg)'), opacity: 1, offset: 0.25 },
-        { transform: T(move.to, d.dx * back * 1.6, d.dy * back * 1.6, 'scale(0.15) rotate(' + (d.dx >= 0 ? 90 : -90) + 'deg)'), opacity: 0 }
-      ], { duration: speed(330), easing: 'cubic-bezier(.4,0,.6,1)' });
-      FX.shatter(defender.el.getBoundingClientRect(), {
-        palette: defender.colour === E.WHITE ? 'gold' : 'violet', count: 34
-      });
-      Snd.play('shatter');
-      defender.el.remove();
-    }
-  }
-
-  async function animateCastle(king, move, rook, rookFrom, rookTo) {
-    Snd.play('castle');
-    var dk = delta(move.from, move.to);
-
-    var kingAnim = animate(king.el, [
-      { transform: T(move.from, 0, 0, 'scale(1)') },
-      { transform: T(move.from, dk.dx * 0.5, 0, 'scale(1.12)'), offset: 0.5 },
-      { transform: T(move.to, 0, 0, 'scale(1)') }
-    ], { duration: speed(420), easing: 'cubic-bezier(.25,.9,.3,1)' });
-
-    var rookAnim = Promise.resolve();
-    if (rook) {
-      var dr = delta(rookFrom, rookTo);
-      rookAnim = animate(rook.el, [
-        { transform: T(rookFrom, 0, 0, 'scale(1)') },
-        { transform: T(rookFrom, dr.dx * 0.5, 0, 'scale(1.1)'), offset: 0.5 },
-        { transform: T(rookTo, 0, 0, 'scale(1)') }
-      ], { duration: speed(420), easing: 'cubic-bezier(.25,.9,.3,1)', delay: speed(90) });
-      trailAlong(rookFrom, rookTo, speed(420), paletteFor(rook.colour));
-    }
-    trailAlong(move.from, move.to, speed(420), paletteFor(king.colour));
-    await Promise.all([kingAnim, rookAnim]);
-    king.el.style.transform = transformFor(move.to);
-    if (rook) rook.el.style.transform = transformFor(rookTo);
-    var c = centreInViewport(move.to);
-    FX.shockwave(c.x, c.y, { to: c.rect.width * 1.2, life: 0.45, width: 3, colour: '#9fd8ff' });
-  }
-
-  async function animatePromotion(rec, move) {
-    rec.el.innerHTML = Pieces.svg(move.promotion, rec.colour);
-    rec.type = move.promotion;
-    rec.el.classList.add('is-ascending');
-    Snd.play('promote');
-    var c = centreInViewport(move.to);
-    FX.shockwave(c.x, c.y, { to: c.rect.width * 2.2, life: 0.7, width: 5, colour: '#ffe9a8' });
-    FX.burst(c.x, c.y, { count: 46, palette: paletteFor(rec.colour), gravity: -160, drag: 1.4, maxSpeed: 340, maxLife: 1.4 });
-    await animate(rec.el, [
-      { transform: transformFor(move.to) + ' scale(0.7)', filter: 'brightness(3)' },
-      { transform: transformFor(move.to) + ' scale(1.35)', filter: 'brightness(2)', offset: 0.5 },
-      { transform: transformFor(move.to) + ' scale(1)', filter: 'brightness(1)' }
-    ], { duration: speed(620), easing: 'cubic-bezier(.2,1.4,.4,1)' });
-    rec.el.classList.remove('is-ascending');
-    rec.el.style.transform = transformFor(move.to);
-  }
-
-  /* ------------------------------------------------------------- floaters */
-
-  function floatText(sq, text, kind) {
-    var pos = centreInFrame(sq);
-    var node = document.createElement('div');
-    node.className = 'float-text ' + (kind || '');
-    node.textContent = text;
-    node.style.left = pos.x + 'px';
-    node.style.top = pos.y + 'px';
-    el.floats.appendChild(node);
-    setTimeout(function () { node.remove(); }, 1400);
-  }
-
-  function banner(text, kind) {
-    var node = document.createElement('div');
-    node.className = 'banner ' + (kind || '');
-    node.textContent = text;
-    el.floats.appendChild(node);
-    setTimeout(function () { node.remove(); }, 1600);
-  }
-
-  /* ------------------------------------------------------------ move play */
-
-  function findRecord(sq) { return App.bySquare[sq]; }
-
-  async function playMove(move, byPlayer) {
-    App.busy = true;
-    deselect();
-
-    var san = App.game.toSan(move);
-    var attacker = findRecord(move.from);
-    var defender = null;
-    var capturedSq = move.to;
-    if (move.flags.indexOf('e') >= 0) {
-      capturedSq = move.to + (App.game.turn === E.WHITE ? 16 : -16);
-    }
-    if (move.captured) defender = findRecord(capturedSq);
-
-    if (!attacker) { App.busy = false; return; }
-
-    // book-keeping on the DOM map before animating
-    delete App.bySquare[move.from];
-    if (defender) delete App.bySquare[capturedSq];
-    App.bySquare[move.to] = attacker;
-    attacker.sq = move.to;
-    attacker.el.style.zIndex = 30;
-
-    if (move.flags === 'k' || move.flags === 'q') {
-      var kingSide = move.flags === 'k';
-      var rookFrom = App.game.turn === E.WHITE ? (kingSide ? 119 : 112) : (kingSide ? 7 : 0);
-      var rookTo = App.game.turn === E.WHITE ? (kingSide ? 117 : 115) : (kingSide ? 5 : 3);
-      var rook = App.bySquare[rookFrom];
-      if (rook) {
-        delete App.bySquare[rookFrom];
-        App.bySquare[rookTo] = rook;
-        rook.sq = rookTo;
-      }
-      await animateCastle(attacker, move, rook, rookFrom, rookTo);
-    } else if (defender) {
-      var dist = Math.max(Math.abs(E.fileOf(move.to) - E.fileOf(move.from)),
-        Math.abs(E.rankOf(move.to) - E.rankOf(move.from)));
-      var ranged = dist >= 3 && (attacker.type === E.BISHOP || attacker.type === E.ROOK || attacker.type === E.QUEEN);
-      if (ranged) await animateRangedKill(attacker, defender, move);
-      else await animateMeleeKill(attacker, defender, move);
-    } else {
-      await animateGlide(attacker, move);
-    }
-
-    if (move.promotion) await animatePromotion(attacker, move);
-    attacker.el.style.zIndex = '';
-
-    // commit to the engine
-    App.game.makeMove(move);
-    App.lastMove = move;
-    App.history.push({ san: san, colour: byPlayer ? PLAYER : ENGINE_SIDE, number: App.game.fullmove });
-
-    // captured trays
-    if (defender) {
-      if (byPlayer) App.capturedByPlayer.push(defender.type);
-      else App.capturedByEngine.push(defender.type);
-    }
-
-    scoreMove(move, defender, byPlayer, san);
-    renderTrays();
-    renderMoves();
-    updateHud();
-    deselect();
-
-    var result = App.game.result();
-    if (result) {
-      await finishGame(result);
-      App.busy = false;
-      return;
-    }
-
-    if (App.game.inCheck(App.game.turn)) {
-      Snd.play('check');
-      var kc = centreInViewport(App.game.kings[App.game.turn]);
-      FX.shockwave(kc.x, kc.y, { to: kc.rect.width * 1.6, life: 0.6, width: 4, colour: '#ff6b6b' });
-      banner('Check!', 'danger');
-    }
-
-    App.busy = false;
-    updateStatus();
-
-    if (App.game.turn === ENGINE_SIDE) scheduleEngineMove();
-  }
-
-  function scoreMove(move, defender, byPlayer, san) {
-    var entry = null;
-    if (byPlayer) {
-      App.score.moves++;
-      if (defender) entry = App.score.onCapture(defender.type);
-      if (move.flags.indexOf('e') >= 0) App.score.onSpecial('enpassant');
-      if (move.flags === 'k' || move.flags === 'q') entry = App.score.onSpecial('castle') || entry;
-      if (move.promotion) entry = App.score.onSpecial('promotion') || entry;
-      if (san.indexOf('+') >= 0 || san.indexOf('#') >= 0) {
-        var chk = App.score.onCheck();
-        entry = entry || chk;
-      }
-      if (entry) {
-        floatText(move.to, '+' + entry.points, 'gain');
-        Snd.play('score', App.score.streak);
-        if (App.score.streak >= 2 && defender) {
-          banner('Combo ×' + App.score.comboMultiplier().toFixed(2).replace(/\.?0+$/, ''), 'combo');
-        }
-      }
-    } else if (defender) {
-      var loss = App.score.onLoss(defender.type);
-      if (loss) floatText(move.to, loss.points, 'loss');
-    }
-  }
-
-  /* ---------------------------------------------------------- engine turn */
-
-  var worker = null, workerSeq = 0, workerPending = {};
-
+  /* ------------------------------------------------------------- opponent */
+  var worker = null, seq = 0, waiting = {};
   function initWorker() {
-    if (!global.Worker) return null;
-    try {
-      var w = new global.Worker('js/worker.js');
-      w.onmessage = function (ev) {
-        var cb = workerPending[ev.data.id];
-        delete workerPending[ev.data.id];
-        if (cb) cb(ev.data);
-      };
-      w.onerror = function () {
-        // e.g. opened straight from the file system — fall back to inline search
-        worker = null;
-        Object.keys(workerPending).forEach(function (k) {
-          var cb = workerPending[k];
-          delete workerPending[k];
-          cb(null);
-        });
-      };
-      return w;
-    } catch (err) {
-      return null;
-    }
+    if (!global.Worker) return null; try {
+      var w = new global.Worker(WC.workerURL || 'js/worker.js'); w.onmessage = function (ev) { var cb = waiting[ev.data.id]; delete waiting[ev.data.id]; if (cb) cb(ev.data); };
+      w.onerror = function () { worker = null; Object.keys(waiting).forEach(function (k) { var cb = waiting[k]; delete waiting[k]; cb(null); }); }; return w;
+    } catch (e) { return null; }
   }
-
-  /** Resolve a {from,to,promotion} descriptor against the live legal moves. */
-  function resolveMove(desc) {
-    if (!desc) return null;
-    var legal = App.game.generateMoves({ legal: true });
-    for (var i = 0; i < legal.length; i++) {
-      var m = legal[i];
-      if (m.from === desc.from && m.to === desc.to &&
-        (m.promotion || 0) === (desc.promotion || 0)) return m;
-    }
-    return null;
-  }
-
-  function requestEngineMove(callback) {
-    if (worker) {
-      var id = ++workerSeq;
-      workerPending[id] = function (data) {
-        var move = data ? resolveMove(data.move) : null;
-        if (!move) {
-          // worker failed or returned something stale — search inline instead
-          var fallback = AI.chooseMove(App.game, App.level);
-          move = fallback ? fallback.move : null;
-        }
-        callback(move);
-      };
-      worker.postMessage({ id: id, fen: App.game.fen(), level: App.level });
-      return;
-    }
-    requestAnimationFrame(function () {
-      var result = AI.chooseMove(App.game, App.level);
-      callback(result ? result.move : null);
-    });
-  }
-
-  function scheduleEngineMove() {
-    if (App.over) return;
-    var token = App.turnToken;
-    setStatus('The obsidian army is scheming…', true);
-    setTimeout(function () {
-      if (token !== App.turnToken || App.over) return;
-      requestEngineMove(function (move) {
-        if (!move || token !== App.turnToken || App.over) return;
-        setStatus('', false);
-        playMove(move, false);
-      });
-    }, 260);
+  function resolve(d) { return d && App.game.generateMoves({ legal: true }).filter(function (m) { return m.from === d.from && m.to === d.to && (m.promotion || 0) === (d.promotion || 0); })[0]; }
+  function inline() { var r = AI.chooseMove(App.game, App.level); return r && r.move; }
+  function foe() {
+    if (App.over) return; var token = App.token; status(); setTimeout(function () {
+      if (token !== App.token || App.over) return; var go = function (m) { if (m && token === App.token && !App.over) play(m, false); };
+      if (worker) { var id = ++seq; waiting[id] = function (d) { if (token !== App.token || App.over) return; go(resolve(d && d.move) || inline()); }; worker.postMessage({ id: id, fen: App.game.fen(), level: App.level }); } else go(inline());
+    }, 320);
   }
 
   /* ---------------------------------------------------------------- input */
-
-  function onSquareActivate(sq) {
-    if (App.busy || App.over) return;
-    if (App.game.turn !== PLAYER) return;
-
-    var rec = App.bySquare[sq];
-
-    if (App.selected >= 0) {
-      var move = App.targets.filter(function (m) { return m.to === sq; });
-      if (move.length) {
-        if (move[0].promotion) return askPromotion(move);
-        return playMove(move[0], true);
-      }
-    }
-
-    if (rec && rec.colour === PLAYER) {
-      if (App.selected === sq) { deselect(); return; }
-      Snd.play('select');
-      showTargets(sq);
-      return;
-    }
-
+  var ray = new T.Raycaster(), ground = new T.Plane(new T.Vector3(0, 1, 0), 0), hit = new T.Vector3(), nd = new T.Vector2();
+  function pointAt(x, y, h) { nd.set((x / Stage.width) * 2 - 1, 1 - (y / Stage.height) * 2); Stage.camera.updateMatrixWorld(); ray.setFromCamera(nd, Stage.camera); ground.constant = -(h || 0); return ray.ray.intersectPlane(ground, hit); }
+  function squareAt(p) { if (!p) return -1; var f = Math.floor(p.x + 4), r = Math.floor(p.z + 4); return f < 0 || r < 0 || f > 7 || r > 7 ? -1 : E.sq0x88(f, r); }
+  /** The statue under the finger, treating each as an upright capsule. */
+  function statueAt(x, y) {
+    pointAt(x, y); var o = ray.ray.origin, d = ray.ray.direction, best = -1, bd = 1e9; Object.keys(App.on).forEach(function (k) {
+      var s = App.on[k], p = s.root.position, dx = o.x - p.x, dz = o.z - p.z, a = d.x * d.x + d.z * d.z, t = a > 1e-6 ? -(dx * d.x + dz * d.z) / a : 0, yy = Math.max(0, Math.min(s.height * 0.95, o.y + d.y * t)); if (Math.abs(d.y) > 1e-5 && (o.y + d.y * t < 0 || o.y + d.y * t > s.height * 0.95)) t = (yy - o.y) / d.y;
+      var m = Math.hypot(o.x + d.x * t - p.x, o.z + d.z * t - p.z), r = yy < 0.12 ? 0.38 : 0.27; if (t > 0 && m < r && t < bd) { bd = t; best = +k; }
+    }); return best;
+  }
+  function pick(x, y) { var sq = squareAt(pointAt(x, y)), st = statueAt(x, y), legal = function (q) { return App.targets.some(function (m) { return m.to === q; }); }; if (App.selected >= 0) { if (st >= 0 && legal(st)) return st; if (sq >= 0 && legal(sq)) return sq; } return st >= 0 ? st : sq; }
+  function mine(sq) { return sq >= 0 && App.on[sq] && App.on[sq].colour === PLAYER; }
+  function ready() { return App.started && !App.busy && !App.over && !Cine.busy && App.game.turn === PLAYER; }
+  function tryMove(sq) { var m = App.targets.filter(function (q) { return q.to === sq; }); if (!m.length) return false; if (m[0].promotion) ascend(m); else play(m[0], true); return true; }
+  function tap(x, y, already) {
+    var sq = pick(x, y); if (App.selected >= 0 && tryMove(sq)) return;
+    if (mine(sq)) { if (App.selected === sq && !already) { deselect(); return; } if (App.selected !== sq) { Snd.play('select'); select(sq); } return; }
     if (App.selected >= 0) { Snd.play('deny'); deselect(); }
   }
-
-  function askPromotion(moves) {
-    App.pendingPromotion = moves;
-    var sq = moves[0].to;
-    var pos = centreInFrame(sq);
-    el.promo.innerHTML = '';
-    var order = [E.QUEEN, E.ROOK, E.BISHOP, E.KNIGHT];
-    order.forEach(function (type) {
-      var btn = document.createElement('button');
-      btn.className = 'promo-option';
-      btn.innerHTML = Pieces.svg(type, PLAYER) + '<span>' + Pieces.NAMES[type] + '</span>';
-      btn.addEventListener('click', function () {
-        var chosen = moves.filter(function (m) { return m.promotion === type; })[0];
-        el.promo.hidden = true;
-        App.pendingPromotion = null;
-        if (chosen) playMove(chosen, true);
-      });
-      el.promo.appendChild(btn);
+  function bindInput() {
+    var c = $('#stage'), P = {}, g = null, pinch = 0, V = Cine.view;
+    c.addEventListener('pointerdown', function (ev) {
+      ev.preventDefault(); if (Cine.busy) { if (Cine.film || document.body.classList.contains('is-film')) hintSkip(); return; } if (!App.started) return; P[ev.pointerId] = { x: ev.clientX, y: ev.clientY }; try { c.setPointerCapture(ev.pointerId); } catch (e) { /* fine */ }
+      var ids = Object.keys(P); if (ids.length === 2) { var a = P[ids[0]], b = P[ids[1]]; pinch = Math.hypot(a.x - b.x, a.y - b.y); if (g && g.drag) drop(true); g = { pinch: true, z: V.zoom }; return; }
+      var sq = ready() ? pick(ev.clientX, ev.clientY) : -1, own = mine(sq) && !(App.selected >= 0 && App.targets.some(function (m) { return m.to === sq; })); g = { x: ev.clientX, y: ev.clientY, sq: sq, own: own, az: V.az, el: V.el, fresh: false }; if (own && App.selected !== sq) { Snd.play('select'); select(sq); g.fresh = true; }
     });
-    el.promo.hidden = false;
-    // keep the whole chooser inside the frame, whichever file promoted
-    var frameRect = el.frame.getBoundingClientRect();
-    var half = el.promo.offsetWidth / 2 + 6;
-    var height = el.promo.offsetHeight;
-    var top = pos.y + pos.size * 0.55;
-    if (top + height > frameRect.height) top = pos.y - pos.size * 0.55 - height;
-    el.promo.style.left = Math.min(Math.max(pos.x, half), Math.max(half, frameRect.width - half)) + 'px';
-    el.promo.style.top = Math.max(4, top) + 'px';
+    c.addEventListener('pointermove', function (ev) {
+      var p = P[ev.pointerId]; if (!p || !g) return; p.x = ev.clientX; p.y = ev.clientY; var ids = Object.keys(P);
+      if (g.pinch) { if (ids.length < 2) return; var a = P[ids[0]], b = P[ids[1]], d = Math.hypot(a.x - b.x, a.y - b.y); V.zoom = Math.max(0.5, Math.min(1.35, g.z * pinch / Math.max(40, d))); Cine.refit(); return; }
+      var dx = ev.clientX - g.x, dy = ev.clientY - g.y; if (!g.drag && !g.orbit && Math.hypot(dx, dy) < 9) return;
+      if (g.own && !g.orbit && ready()) { var s = App.on[g.sq]; if (!s) return; g.drag = s; var q = pointAt(ev.clientX, ev.clientY - (ev.pointerType === 'touch' ? 34 : 0), 0.28); if (q) { s.root.position.set(q.x, 0.28, q.z); var over = squareAt(q); if (over !== g.over) { g.over = over; paint(); if (App.targets.some(function (m) { return m.to === over; })) mark(over, 1); } } }
+      else if (!g.own) { g.orbit = true; V.az = g.az - dx * 0.0062; V.el = Math.max(-0.7, Math.min(0.6, g.el + dy * 0.004)); Cine.refit(); }
+    });
+    function drop(cancel) { var s = g.drag, from = g.sq, to = cancel ? -1 : squareAt(s.root.position); s.root.position.set(X(from), 0, Z(from)); g.drag = null; if (to >= 0 && to !== from && App.targets.some(function (m) { return m.to === to; })) { var p = s.root.position; p.set(X(from), 0, Z(from)); tryMove(to); } else { if (to !== from && !cancel) Snd.play('deny'); paint(); } }
+    function up(ev) { var had = P[ev.pointerId]; delete P[ev.pointerId]; if (!had || !g) return; if (g.pinch) { if (!Object.keys(P).length) g = null; return; } if (g.drag) drop(ev.type === 'pointercancel'); else if (!g.orbit && ev.type === 'pointerup' && ready() && !g.fresh) tap(ev.clientX, ev.clientY); g = null; }
+    c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+    c.addEventListener('wheel', function (ev) { ev.preventDefault(); if (Cine.busy || !App.started) return; V.zoom = Math.max(0.5, Math.min(1.35, V.zoom * (1 + ev.deltaY * 0.0012))); Cine.refit(); }, { passive: false });
+    ['touchmove', 'gesturestart'].forEach(function (e) { document.addEventListener(e, function (ev) { if (!ev.target.closest || !ev.target.closest('.scroll')) ev.preventDefault(); }, { passive: false }); });
+  }
+  function ascend(moves) {
+    App.busy = true; var box = $('#ascend .choices'); box.innerHTML = ''; [E.QUEEN, E.ROOK, E.BISHOP, E.KNIGHT].forEach(function (t) { var b = document.createElement('button'); b.className = 'choice'; b.innerHTML = '<img alt="" src="' + App.images[t + ':1'] + '"><span>' + NAMES[t] + '</span>'; b.onclick = function () { close('#ascend'); play(moves.filter(function (m) { return m.promotion === t; })[0], true); }; box.appendChild(b); }); open('#ascend');
   }
 
-  /* Pointer handling: tap to select, or drag a piece to its destination. */
-  function bindPointer() {
-    var drag = null;
+  /* ------------------------------------------------------------ interface */
+  function chrome(on) { document.body.classList.toggle('is-acting', !on); }
+  function status() {
+    if (!App.started) return; var yours = App.game.turn === PLAYER, chk = App.game.inCheck(App.game.turn); document.body.dataset.turn = yours ? 'you' : 'foe';
+    $('#status').textContent = App.over ? 'The duel is over' : yours ? (chk ? 'Your king is in check' : 'Your move') : (chk ? 'Their king is in check' : 'Considering'); $('#btnUndo').disabled = !App.history.length || !yours; $('#btnHint').disabled = !yours || App.over;
+  }
+  function hud() { var S = App.score, c = S.comboMultiplier(); $('#score').textContent = S.total.toLocaleString(); $('#combo').textContent = c > 1 ? '\u00d7' + c.toFixed(2).replace(/\.?0+$/, '') + ' streak' : S.rank(); $('#combo').classList.toggle('is-hot', c > 1); $('#foeName').textContent = App.level.name; }
+  function trays() {
+    var val = { 1: 1, 2: 3, 3: 3, 4: 5, 5: 9 }, sum = function (l) { return l.reduce(function (s, t) { return s + (val[t] || 0); }, 0); }, row = function (l, col) { return l.slice().sort(function (a, b) { return b - a; }).map(function (t) { return '<img alt="' + NAMES[t] + '" src="' + App.images[t + ':' + col] + '">'; }).join(''); }, d = sum(App.took) - sum(App.lost);
+    $('#took').innerHTML = row(App.took, FOE) + (d > 0 ? '<b>+' + d + '</b>' : ''); $('#lost').innerHTML = row(App.lost, PLAYER) + (d < 0 ? '<b>+' + (-d) + '</b>' : '');
+  }
+  function chronicle() { var h = App.history, o = ''; for (var i = 0; i < h.length; i += 2) o += '<li><span>' + (i / 2 + 1) + '</span><b>' + h[i] + '</b><i>' + (h[i + 1] || '') + '</i></li>'; $('#moves').innerHTML = o || '<li class="none">No moves yet.</li>'; }
+  function floater(sq, text, kind) { var p = new T.Vector3(X(sq), 1.3, Z(sq)).project(Stage.camera), n = document.createElement('div'); n.className = 'floater ' + kind; n.textContent = text; n.style.left = Math.max(40, Math.min(Stage.width - 40, (p.x * 0.5 + 0.5) * Stage.width)) + 'px'; n.style.top = Math.max(70, (0.5 - p.y * 0.5) * Stage.height) + 'px'; $('#floaters').appendChild(n); setTimeout(function () { n.remove(); }, 1700); }
+  function say(text, kind) { var n = document.createElement('div'); n.className = 'say ' + (kind || ''); n.textContent = text; $('#floaters').appendChild(n); setTimeout(function () { n.remove(); }, 1900); }
+  var cardT; function card(text) { var c = $('#card'); clearTimeout(cardT); c.classList.remove('on'); if (!text || Stage.skipping) return; cardT = setTimeout(function () { c.textContent = text; c.classList.add('on'); cardT = setTimeout(function () { c.classList.remove('on'); }, 2900); }, 350); }
+  function title(on) { $('#title').classList.toggle('on', !!on && !Stage.skipping); }
+  var skipT; function hintSkip() { $('#skip').classList.add('on'); clearTimeout(skipT); skipT = setTimeout(function () { $('#skip').classList.remove('on'); }, 2600); }
 
-    el.board.addEventListener('pointerdown', function (ev) {
-      if (App.busy || App.over || App.game.turn !== PLAYER) return;
-      var pieceNode = ev.target.closest ? ev.target.closest('.piece') : null;
-      var sqNode = document.elementFromPoint(ev.clientX, ev.clientY);
-      var square = sqNode && sqNode.closest ? sqNode.closest('.square') : null;
-      var sq = square ? parseInt(square.dataset.sq, 10) : (pieceNode ? recordFromNode(pieceNode).sq : -1);
-      if (sq < 0) return;
-      var rec = App.bySquare[sq];
-      drag = { sq: sq, rec: rec, x: ev.clientX, y: ev.clientY, moved: false };
-      if (rec && rec.colour === PLAYER) {
-        // pre-select so the legal squares appear the instant a finger lands
-        if (App.selected !== sq) {
-          Snd.play('select');
-          showTargets(sq);
-          drag.preselected = true;
-        }
-        drag.canDrag = true;
-      }
-    });
-
-    global.addEventListener('pointermove', function (ev) {
-      if (!drag || !drag.canDrag) return;
-      var dist = Math.hypot(ev.clientX - drag.x, ev.clientY - drag.y);
-      if (!drag.moved && dist < 7) return;
-      if (!drag.moved) {
-        drag.moved = true;
-        var r = drag.rec.el.getBoundingClientRect();
-        drag.size = r.width;
-        drag.rec.el.classList.add('is-dragging');
-        el.dragLayer.appendChild(drag.rec.el);
-        drag.rec.el.style.width = r.width + 'px';
-        drag.rec.el.style.height = r.height + 'px';
-      }
-      drag.rec.el.style.transform =
-        'translate(' + (ev.clientX - drag.size / 2) + 'px,' + (ev.clientY - drag.size * 0.62) + 'px) scale(1.15)';
-    }, { passive: true });
-
-    global.addEventListener('pointerup', function (ev) {
-      if (!drag) return;
-      var d = drag; drag = null;
-      if (!d.moved) {
-        // a tap that already selected the piece on pointerdown needs no further work
-        if (!d.preselected) onSquareActivate(d.sq);
-        return;
-      }
-
-      d.rec.el.classList.remove('is-dragging');
-      d.rec.el.style.width = '';
-      d.rec.el.style.height = '';
-      el.pieces.appendChild(d.rec.el);
-      d.rec.el.style.transform = transformFor(d.rec.sq);
-
-      var node = document.elementFromPoint(ev.clientX, ev.clientY);
-      var square = node && node.closest ? node.closest('.square') : null;
-      if (!square) { Snd.play('deny'); return; }
-      var target = parseInt(square.dataset.sq, 10);
-      var move = App.targets.filter(function (m) { return m.to === target; });
-      if (!move.length) { Snd.play('deny'); return; }
-      if (move[0].promotion) return askPromotion(move);
-      playMove(move[0], true);
-    });
-
-    global.addEventListener('pointercancel', function () {
-      if (drag && drag.moved) {
-        drag.rec.el.classList.remove('is-dragging');
-        drag.rec.el.style.width = '';
-        drag.rec.el.style.height = '';
-        el.pieces.appendChild(drag.rec.el);
-        drag.rec.el.style.transform = transformFor(drag.rec.sq);
-      }
-      drag = null;
+  function open(sel) { var m = $(sel); m.hidden = false; void m.offsetWidth; m.classList.add('on'); }
+  function close(sel) { var m = $(sel); m.classList.remove('on'); setTimeout(function () { if (!m.classList.contains('on')) m.hidden = true; }, 260); }
+  function fame(sel, id) { var l = ScoreLib.highScores(id); $(sel).innerHTML = l.length ? l.map(function (s, i) { return '<li><span>' + (i + 1) + '</span><b>' + s.score.toLocaleString() + '</b><i>' + ({ win: 'Won', loss: 'Lost', draw: 'Drew' }[s.result] || s.result) + ', ' + s.moves + ' moves</i></li>'; }).join('') : '<li class="none">No duels finished at this level yet.</li>'; }
+  function levels() {
+    var box = $('#levels'); box.innerHTML = ''; AI.DIFFICULTIES.forEach(function (l) {
+      var b = document.createElement('button'), best = ScoreLib.bestScore(l.id); b.className = 'level' + (l.id === App.level.id ? ' on' : ''); b.setAttribute('role', 'radio'); b.setAttribute('aria-checked', String(l.id === App.level.id)); b.innerHTML = '<strong>' + l.name + '</strong><em>' + l.blurb + '</em><span>\u00d7' + l.scoreMultiplier + ' points' + (best ? '<br>best ' + best.toLocaleString() : '') + '</span>';
+      b.onclick = function () { App.level = l; Snd.play('tap'); levels(); save(); }; box.appendChild(b);
     });
   }
-
-  function recordFromNode(node) {
-    var id = node.dataset.id;
-    var found = null;
-    Object.keys(App.bySquare).forEach(function (k) {
-      if (App.bySquare[k].id === id) found = App.bySquare[k];
-    });
-    return found || { sq: -1 };
-  }
-
-  /* ------------------------------------------------------------------ HUD */
-
-  function setStatus(text, thinking) {
-    if (text) el.status.textContent = text;
-    el.thinking.hidden = !thinking;
-    el.statusCard.classList.toggle('is-thinking', !!thinking);
-  }
-
-  function updateStatus() {
-    if (App.over) return;
-    var yours = App.game.turn === PLAYER;
-    el.turnDot.className = 'turn-dot ' + (yours ? 'you' : 'them');
-    if (App.game.inCheck(App.game.turn)) {
-      setStatus(yours ? 'Your Archmage is under siege!' : 'Their Archmage is cornered!', false);
-    } else {
-      setStatus(yours ? 'Your move, wizard.' : 'The obsidian army is scheming…', !yours);
-    }
-  }
-
-  function updateHud() {
-    el.scoreValue.textContent = App.score.total.toLocaleString();
-    var combo = App.score.comboMultiplier();
-    el.comboValue.textContent = '×' + (Math.round(combo * 100) / 100);
-    el.comboValue.parentElement.classList.toggle('is-hot', App.score.streak >= 2);
-    el.bestValue.textContent = ScoreLib.bestScore(App.level.id).toLocaleString();
-    el.rankValue.textContent = App.score.rank();
-  }
-
-  function renderTrays() {
-    function fill(node, list, colour) {
-      node.innerHTML = list.slice().sort(function (a, b) { return a - b; }).map(function (t) {
-        return '<span class="taken">' + Pieces.svg(t, colour) + '</span>';
-      }).join('');
-    }
-    fill(el.takenByPlayer, App.capturedByPlayer, ENGINE_SIDE);
-    fill(el.takenByEngine, App.capturedByEngine, PLAYER);
-
-    var vals = { 1: 1, 2: 3, 3: 3, 4: 5, 5: 9 };
-    var mine = App.capturedByPlayer.reduce(function (s, t) { return s + (vals[t] || 0); }, 0);
-    var theirs = App.capturedByEngine.reduce(function (s, t) { return s + (vals[t] || 0); }, 0);
-    var diff = mine - theirs;
-    el.advantage.textContent = diff === 0 ? 'Material even' : (diff > 0 ? '+' + diff + ' you' : (-diff) + ' them');
-    el.advantage.className = 'advantage ' + (diff > 0 ? 'up' : diff < 0 ? 'down' : '');
-  }
-
-  function renderMoves() {
-    var rows = [];
-    for (var i = 0; i < App.history.length; i += 2) {
-      rows.push('<li><span class="num">' + (i / 2 + 1) + '.</span>' +
-        '<span class="san you">' + App.history[i].san + '</span>' +
-        '<span class="san them">' + (App.history[i + 1] ? App.history[i + 1].san : '') + '</span></li>');
-    }
-    el.moveList.innerHTML = rows.join('');
-    el.moveList.scrollTop = el.moveList.scrollHeight;
-  }
-
-  /* ------------------------------------------------------------- game end */
-
-  async function finishGame(result) {
-    App.over = true;
-    var playerWon = result.winner === PLAYER;
-    var draw = result.winner === 0;
-
-    if (result.type === 'checkmate') {
-      var loserKingSq = App.game.kings[result.winner === PLAYER ? ENGINE_SIDE : PLAYER];
-      var rec = App.bySquare[loserKingSq];
-      if (rec) {
-        var c = centreInViewport(loserKingSq);
-        FX.shake(el.frame, 14, 700);
-        FX.shockwave(c.x, c.y, { to: c.rect.width * 4, life: 1, width: 8, colour: playerWon ? '#ffd479' : '#ff6b6b' });
-        rec.el.classList.add('is-dying');
-        await animate(rec.el, [
-          { transform: transformFor(loserKingSq) + ' scale(1)', opacity: 1 },
-          { transform: transformFor(loserKingSq) + ' scale(1.4)', opacity: 1, offset: 0.4 },
-          { transform: transformFor(loserKingSq) + ' scale(0.1) rotate(180deg)', opacity: 0 }
-        ], { duration: 700, easing: 'ease-in' });
-        FX.shatter(rec.el.getBoundingClientRect(), { palette: playerWon ? 'violet' : 'gold', count: 60 });
-        Snd.play('shatter');
-        rec.el.remove();
-      }
-    }
-
-    App.score.onGameEnd(result, PLAYER);
-    updateHud();
-    Snd.play(playerWon ? 'victory' : draw ? 'promote' : 'defeat');
-    await wait(500);
-    showGameOver(result);
-  }
-
-  function showGameOver(result) {
-    var playerWon = result.winner === PLAYER;
-    var draw = result.winner === 0;
-    var entry = {
-      score: App.score.total,
-      date: new Date().toISOString().slice(0, 10),
-      result: draw ? 'draw' : (playerWon ? 'win' : 'loss'),
-      moves: App.score.moves
-    };
-    var placement = ScoreLib.submitScore(App.level.id, entry);
-
-    $('#overTitle').textContent = draw ? 'A Truce' : playerWon ? 'Victory!' : 'Defeated';
-    $('#overTitle').className = 'over-title ' + (draw ? 'draw' : playerWon ? 'win' : 'loss');
-    $('#overReason').textContent = result.reason + (draw ? '' : playerWon ? ' — the obsidian Archmage falls.' : ' — your Archmage has fallen.');
-
-    $('#overStats').innerHTML = [
-      stat('Final score', App.score.total.toLocaleString()),
-      stat('Rank', App.score.rank()),
-      stat('Captures', App.score.captures),
-      stat('Best combo', '×' + (Math.round(Math.min(1 + Math.max(0, App.score.bestStreak - 1) * 0.25, 3) * 100) / 100)),
-      stat('Pieces lost', App.score.losses),
-      stat('Moves', App.score.moves),
-      stat('Duration', formatTime(App.score.elapsed())),
-      stat('Difficulty', App.level.name)
-    ].join('');
-
-    $('#overPlacement').textContent = placement === 0
-      ? 'A new personal best on ' + App.level.name + '!'
-      : placement > 0 ? 'Number ' + (placement + 1) + ' on your ' + App.level.name + ' table.'
-        : '';
-
-    renderHighScores('#overScores');
-    openModal('#gameOver');
-  }
-
-  function stat(label, value) {
-    return '<div class="stat"><span>' + label + '</span><strong>' + value + '</strong></div>';
-  }
-
-  function formatTime(sec) {
-    var m = Math.floor(sec / 60), s = sec % 60;
-    return m + ':' + (s < 10 ? '0' : '') + s;
-  }
-
-  function renderHighScores(sel) {
-    var list = ScoreLib.highScores(App.level.id);
-    var node = $(sel);
-    if (!node) return;
-    if (!list.length) { node.innerHTML = '<li class="empty">No duels recorded yet.</li>'; return; }
-    node.innerHTML = list.map(function (s, i) {
-      return '<li><span class="pos">' + (i + 1) + '</span><span class="pts">' + s.score.toLocaleString() +
-        '</span><span class="meta">' + s.result + ' · ' + s.date + '</span></li>';
-    }).join('');
-  }
-
-  /* --------------------------------------------------------------- modals */
-
-  function openModal(sel) {
-    var m = $(sel);
-    m.hidden = false;
-    requestAnimationFrame(function () { m.classList.add('is-open'); });
-  }
-  function closeModal(sel) {
-    var m = $(sel);
-    m.classList.remove('is-open');
-    setTimeout(function () { m.hidden = true; }, 220);
+  function results(end, won, draw) {
+    var S = App.score, place = ScoreLib.submitScore(App.level.id, { score: S.total, date: new Date().toISOString().slice(0, 10), result: draw ? 'draw' : won ? 'win' : 'loss', moves: S.moves }), sec = S.elapsed();
+    $('#endTitle').textContent = draw ? 'A truce' : won ? 'Checkmate' : 'Your king has fallen'; $('#endWhy').textContent = draw ? end.reason + '. Neither army holds the hall.' : won ? 'The hall is yours.' : App.level.name + ' holds the hall.'; $('#endScore').textContent = S.total.toLocaleString(); $('#endRank').textContent = S.rank() + (place === 0 ? ', your best yet at this level' : '');
+    $('#endStats').innerHTML = [['Moves', S.moves], ['Taken', S.captures], ['Lost', S.losses], ['Time', Math.floor(sec / 60) + ':' + ('0' + sec % 60).slice(-2)]].map(function (r) { return '<div><dt>' + r[0] + '</dt><dd>' + r[1] + '</dd></div>'; }).join(''); fame('#endFame', App.level.id); if (end.type !== 'checkmate' || App.prefs.scenes === 'off') Cine.view.menu = 1; setTimeout(function () { document.body.classList.add('in-menu'); open('#end'); }, 500);
   }
 
   /* ------------------------------------------------------------- controls */
-
-  function newGame(level, fen) {
-    App.level = level || App.level;
-    App.game = new E.Game();
-    App.game.trackRepetition = true;
-    try {
-      App.game.reset(fen || E.START_FEN);
-    } catch (err) {
-      App.game.reset(E.START_FEN);
-    }
-    App.score = new ScoreLib.Score(App.level);
-    App.selected = -1;
-    App.targets = [];
-    App.busy = false;
-    App.over = false;
-    App.turnToken++;
-    App.lastMove = null;
-    App.history = [];
-    App.capturedByPlayer = [];
-    App.capturedByEngine = [];
-    FX.clear();
-    renderAllPieces();
-    clearHighlights();
-    renderTrays();
-    renderMoves();
-    updateHud();
-    updateStatus();
-    el.levelName.textContent = App.level.name;
-    el.levelBlurb.textContent = App.level.blurb;
-    renderHighScores('#panelScores');
-    banner('Let the duel begin', 'good');
-    if (App.game.turn === ENGINE_SIDE) scheduleEngineMove();
+  function save() { ScoreLib.savePrefs({ prefs: App.prefs, levelId: App.level.id }); }
+  function prefs() {
+    var p = App.prefs; Snd.setEnabled(p.sound); Cine.calm = p.calm; $('#optSound').checked = p.sound; $('#optOpening').checked = p.opening; $$('[data-set]').forEach(function (b) { var on = String(p[b.dataset.set]) === b.dataset.value; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); save();
   }
-
+  function start(fen) {
+    App.token++; App.game = new E.Game(); App.game.trackRepetition = true; try { App.game.reset(fen || E.START_FEN); } catch (e) { App.game.reset(E.START_FEN); }
+    App.score = new ScoreLib.Score(App.level); App.selected = -1; App.targets = []; App.over = false; App.last = null; App.history = []; App.took = []; App.lost = []; App.started = false; setBoard(); trays(); chronicle(); hud();
+  }
+  async function begin() {
+    start(App.startFen); document.body.classList.remove('in-menu'); App.busy = true; Snd.play('ascend'); await Cine.menu(false); App.started = true; App.busy = false; chrome(true); document.body.classList.add('in-game'); measure(); paint(); status(); var end = App.game.result(); if (end) { finish(end); return; } if (App.game.turn === FOE) { App.busy = true; foe(); }
+  }
+  function toMenu() { App.token++; App.started = false; App.busy = false; deselect(true); list().forEach(function (s) { s.reset(); }); World.clearMarks(); document.body.classList.remove('in-game', 'is-acting'); document.body.classList.add('in-menu'); Cine.view.menu = 1; levels(); open('#choose'); }
   function undo() {
-    if (App.busy || !App.game.history.length) return;
-    App.turnToken++;
-    // rewind to the player's turn — usually the engine reply plus our own move
-    App.game.unmakeMove();
-    App.history.pop();
-    while (App.game.history.length && App.game.turn !== PLAYER) {
-      App.game.unmakeMove();
-      App.history.pop();
-    }
-    App.over = false;
-    FX.clear();
-    App.score.onSpecial('undo');
-    App.score.streak = 0;
-    recountCaptures();
-    App.lastMove = null;
-    renderAllPieces();
-    renderTrays();
-    renderMoves();
-    updateHud();
-    clearHighlights();
-    updateStatus();
-    closeModal('#gameOver');
+    if (!ready() || !App.history.length) return; App.token++; App.game.unmakeMove(); App.history.pop(); while (App.game.history.length && App.game.turn !== PLAYER) { App.game.unmakeMove(); App.history.pop(); }
+    App.score.onSpecial('undo'); App.score.streak = 0; App.selected = -1; App.targets = []; var h = App.game.history; App.last = h.length ? h[h.length - 1].move : null; recount(); setBoard(); Snd.play('gather', 0.7); FX.dust(0, 0.05, 0, { count: 30, spread: 3.5, size: 1.2 }); trays(); chronicle(); hud(); status(); if (App.game.turn === FOE) { App.busy = true; foe(); }
   }
+  function recount() { App.took = []; App.lost = []; App.game.history.forEach(function (u) { if (u.move.captured) (u.move.piece > 0 ? App.took : App.lost).push(Math.abs(u.move.captured)); }); }
+  function hint() { if (!ready()) return; var m = AI.bestMoveFor(App.game, 3); if (!m) return; App.score.onSpecial('hint'); hud(); Snd.play('coin', 4); deselect(); mark(m.from, 6); mark(m.to, 6); var c = [0.5, 1.4, 2.4]; FX.beam(function () { return new T.Vector3(X(m.from), 0.5, Z(m.from)); }, function () { return new T.Vector3(X(m.to), 0.1, Z(m.to)); }, 0.9, c, 0.05); FX.motes(X(m.to), 0.3, Z(m.to), { count: 16, spread: 0.4, color: c }); var t = App.token, n = App.history.length; setTimeout(function () { if (t === App.token && n === App.history.length && App.selected < 0) paint(); }, 2600); }
+  function changeView() { if (Cine.busy) return; var V = Cine.view, order = ['high', 'low', 'top'], moved = V.az || V.el || V.zoom !== 1; if (!moved) V.mode = order[(order.indexOf(V.mode) + 1) % 3]; V.az = V.el = 0; V.zoom = 1; swing(); }
+  function swing() { Cine.busy = true; Snd.play('whoosh', 0.5); Cine.toPlay(0.8).then(function () { Cine.busy = false; Stage.skipping = false; Cine.refit(); }); }
+  function flip() { if (Cine.busy) return; Cine.view.side = Cine.view.side ? 0 : Math.PI; Cine.view.az = 0; close('#menu'); swing(); }
+  function measure() { var t = $('#top').getBoundingClientRect(), b = $('#bar').getBoundingClientRect(), H = Stage.height, wide = Stage.width / H > 1.15 && H < 560; Cine.inset = wide ? { top: 14, bottom: 12, left: Math.max(150, t.width), right: Math.max(84, b.width) } : { top: Math.max(t.bottom + 6, 40), bottom: Math.max(H - b.top + 6, 40), left: 0, right: 0 }; if (App.started) Cine.refit(); }
 
-  function recountCaptures() {
-    var start = { 1: 8, 2: 2, 3: 2, 4: 2, 5: 1, 6: 1 };
-    var live = { 1: {}, '-1': {} };
-    App.game.pieces().forEach(function (p) {
-      var side = p.colour === E.WHITE ? 1 : -1;
-      live[side][p.type] = (live[side][p.type] || 0) + 1;
-    });
-    App.capturedByPlayer = [];
-    App.capturedByEngine = [];
-    Object.keys(start).forEach(function (t) {
-      var type = parseInt(t, 10);
-      var missingBlack = start[type] - (live['-1'][type] || 0);
-      var missingWhite = start[type] - (live[1][type] || 0);
-      for (var i = 0; i < missingBlack; i++) App.capturedByPlayer.push(type);
-      for (var j = 0; j < missingWhite; j++) App.capturedByEngine.push(type);
-    });
+  async function film() {
+    close('#choose'); close('#menu'); document.body.classList.remove('in-menu', 'in-game', 'is-acting'); App.token++; App.started = false; start(App.startFen); Cine.view.menu = 0; hintSkip(); await Cine.opening(card, title); title(false); toMenu();
   }
-
-  function hint() {
-    if (App.busy || App.over || App.game.turn !== PLAYER) return;
-    var move = AI.bestMoveFor(App.game, 3);
-    if (!move) return;
-    App.score.onSpecial('hint');
-    updateHud();
-    showTargets(move.from);
-    var a = squareEl(move.from), b = squareEl(move.to);
-    [a, b].forEach(function (n) {
-      if (!n) return;
-      n.classList.add('is-hint');
-      setTimeout(function () { n.classList.remove('is-hint'); }, 2400);
-    });
-    var ca = centreInViewport(move.from), cb = centreInViewport(move.to);
-    FX.bolt(ca.x, ca.y, cb.x, cb.y, { colour: '#7ee0ff', life: 0.6, jitter: 10 });
-    floatText(move.to, '−120', 'loss');
-  }
-
-  function flip() {
-    App.flipped = !App.flipped;
-    el.board.classList.toggle('flipped', App.flipped);
-    refreshTransforms();
-  }
-
-  function applyPrefs() {
-    Snd.setEnabled(App.prefs.sound);
-    FX.setEnabled(App.prefs.effects);
-    FX.setAmbient(App.prefs.ambient);
-    $('#btnSound').classList.toggle('is-off', !App.prefs.sound);
-    $('#btnSound').setAttribute('aria-pressed', String(App.prefs.sound));
-    var s = $('#optSound'), e2 = $('#optEffects'), a = $('#optAmbient');
-    if (s) s.checked = App.prefs.sound;
-    if (e2) e2.checked = App.prefs.effects;
-    if (a) a.checked = App.prefs.ambient;
-    ScoreLib.savePrefs(App.prefs);
-  }
-
-  function buildDifficultyCards(container, onPick) {
-    container.innerHTML = '';
-    AI.DIFFICULTIES.forEach(function (level) {
-      var card = document.createElement('button');
-      card.className = 'level-card' + (level.id === App.level.id ? ' is-active' : '');
-      card.innerHTML =
-        '<span class="level-name">' + level.name + '</span>' +
-        '<span class="level-blurb">' + level.blurb + '</span>' +
-        '<span class="level-meta">×' + level.scoreMultiplier + ' score · depth ' + level.depth + '</span>' +
-        '<span class="level-best">Best ' + ScoreLib.bestScore(level.id).toLocaleString() + '</span>';
-      card.addEventListener('click', function () {
-        $$('.level-card', container).forEach(function (c) { c.classList.remove('is-active'); });
-        card.classList.add('is-active');
-        onPick(level);
-      });
-      container.appendChild(card);
-    });
+  function bindUI() {
+    var on = function (s, fn) { $(s).addEventListener('click', fn); };
+    on('#enter', function () { Snd.unlock(); $('#gate').classList.add('gone'); setTimeout(function () { $('#gate').hidden = true; }, 900); if (App.prefs.opening) film(); else { start(App.startFen); Cine.ready(); Stage.film.fade = 1; Stage.run(1.4, function (k) { Stage.film.fade = 1 - k; }, 'soft', { real: true }); toMenu(); } });
+    on('#skip', function () { if (!Cine.busy) return; Snd.hush(); $('#skip').classList.remove('on'); card(''); title(false); Stage.skip(); });
+    on('#begin', function () { close('#choose'); begin(); }); on('#again', function () { close('#end'); begin(); }); on('#other', function () { close('#end'); start(App.startFen); toMenu(); });
+    on('#btnUndo', undo); on('#btnHint', hint); on('#btnView', changeView); on('#btnMenu', function () { Snd.play('page'); fame('#fame', App.level.id); $('#fameLevel').textContent = App.level.name; open('#menu'); });
+    on('#mNew', function () { close('#menu'); if (Cine.busy) return; start(App.startFen); toMenu(); }); on('#mFlip', flip); on('#mFilm', function () { if (!Cine.busy) film(); });
+    $$('[data-close]').forEach(function (b) { b.addEventListener('click', function () { close('#' + b.dataset.close); Snd.play('tap'); }); }); $$('.sheet').forEach(function (m) { m.addEventListener('click', function (e) { if (e.target === m && m.id === 'menu') close('#menu'); }); });
+    $$('[data-tab]').forEach(function (b) { b.addEventListener('click', function () { $$('[data-tab]').forEach(function (q) { q.setAttribute('aria-selected', String(q === b)); }); $$('.tab').forEach(function (t) { t.hidden = t.id !== b.dataset.tab; }); Snd.play('page'); }); });
+    $$('[data-set]').forEach(function (b) { b.addEventListener('click', function () { var k = b.dataset.set, v = b.dataset.value; App.prefs[k] = v === 'true' ? true : v === 'false' ? false : v; if (k === 'quality') Stage.setQuality(v); Snd.play('tap'); prefs(); }); });
+    $('#optSound').addEventListener('change', function (e) { App.prefs.sound = e.target.checked; prefs(); }); $('#optOpening').addEventListener('change', function (e) { App.prefs.opening = e.target.checked; prefs(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' || (e.key === ' ' && Cine.busy)) { if (Cine.busy && document.body.classList.contains('is-film')) { e.preventDefault(); $('#skip').click(); return; } close('#menu'); if (App.selected >= 0) deselect(); } if (!App.started || e.target.tagName === 'INPUT') return; if (e.key === 'u') undo(); if (e.key === 'h') hint(); if (e.key === 'v') changeView(); if (e.key === 'f') flip(); });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) Snd.unlock(); }); document.addEventListener('pointerdown', function () { if (App.started || Cine.busy) Snd.unlock(); }, { passive: true });
   }
 
   /* ----------------------------------------------------------------- boot */
-
-  function bindUI() {
-    $('#btnNew').addEventListener('click', function () {
-      buildDifficultyCards($('#startLevels'), function (lv) { App.level = lv; });
-      openModal('#startModal');
-    });
-    $('#btnUndo').addEventListener('click', undo);
-    $('#btnHint').addEventListener('click', hint);
-    $('#btnFlip').addEventListener('click', flip);
-    $('#btnSound').addEventListener('click', function () {
-      App.prefs.sound = !App.prefs.sound;
-      applyPrefs();
-      if (App.prefs.sound) Snd.play('select');
-    });
-    $('#btnSettings').addEventListener('click', function () { openModal('#settings'); });
-    $('#btnRules').addEventListener('click', function () { openModal('#rules'); });
-
-    $$('[data-close]').forEach(function (btn) {
-      btn.addEventListener('click', function () { closeModal('#' + btn.dataset.close); });
-    });
-
-    $('#btnBegin').addEventListener('click', function () {
-      closeModal('#startModal');
-      newGame(App.level, App.startFen);
-    });
-    $('#btnRematch').addEventListener('click', function () {
-      closeModal('#gameOver');
-      newGame(App.level, App.startFen);
-    });
-    $('#btnChangeLevel').addEventListener('click', function () {
-      closeModal('#gameOver');
-      buildDifficultyCards($('#startLevels'), function (lv) { App.level = lv; });
-      openModal('#startModal');
-    });
-
-    ['optSound', 'optEffects', 'optAmbient'].forEach(function (id) {
-      var node = $('#' + id);
-      if (!node) return;
-      node.addEventListener('change', function () {
-        App.prefs.sound = $('#optSound').checked;
-        App.prefs.effects = $('#optEffects').checked;
-        App.prefs.ambient = $('#optAmbient').checked;
-        applyPrefs();
-      });
-    });
-
-    document.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape') {
-        $$('.modal').forEach(function (m) { if (!m.hidden) closeModal('#' + m.id); });
-        el.promo.hidden = true;
-        deselect();
-      }
-      if (ev.key === 'f') flip();
-      if (ev.key === 'h') hint();
-      if (ev.key === 'u') undo();
-    });
-
-    ['pointerdown', 'keydown'].forEach(function (evt) {
-      global.addEventListener(evt, function once() {
-        Snd.unlock();
-        global.removeEventListener(evt, once);
-      }, { once: true });
-    });
-
-    global.addEventListener('resize', function () { refreshTransforms(); }, { passive: true });
+  function progress(t) { $('#loading').textContent = t; return new Promise(function (r) { setTimeout(r, 16); }); }
+  async function boot() {
+    var saved = ScoreLib.loadPrefs() || {}, p = saved.prefs || (saved.sound !== undefined ? { sound: saved.sound } : {}); ['sound', 'scenes', 'opening', 'quality', 'calm'].forEach(function (k) { if (p[k] !== undefined && typeof p[k] === typeof App.prefs[k]) App.prefs[k] = p[k]; }); if (App.prefs.scenes === 'off') App.prefs.scenes = 'quick';
+    if (!Object.keys(p).length && global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) { App.prefs.scenes = 'quick'; App.prefs.opening = false; App.prefs.calm = true; }
+    var q = new URLSearchParams(global.location.search); App.startFen = q.get('fen'); var id = q.get('level') || saved.levelId; AI.DIFFICULTIES.forEach(function (d) { if (d.id === id) App.level = d; });
+    try { Stage.init($('#stage'), App.prefs.quality); } catch (e) { $('#loading').textContent = 'This browser cannot draw 3D graphics (WebGL 2), which the game needs.'; return; }
+    Stage.onlost = function () { $('#gate').hidden = false; $('#gate').classList.remove('gone'); $('#enter').hidden = true; $('#loading').innerHTML = 'The graphics were interrupted. <a href="">Reload the hall</a>'; };
+    try { if (document.fonts && document.fonts.load) await Promise.race([document.fonts.load('400 40px "IM Fell"'), new Promise(function (r) { setTimeout(r, 1500); })]); } catch (e) { /* fall back to Georgia */ }
+    await progress('Raising the hall'); World.build(); FX.init(); await progress('Carving the pieces'); await Statues.load(); await progress('Lighting the fires'); World.bakeEnvironment(); App.images = Statues.portraits(); worker = initWorker();
+    var touched = 0; ['pointerdown', 'pointermove', 'wheel', 'keydown'].forEach(function (e) { document.addEventListener(e, function () { touched = performance.now(); }, { passive: true }); }); Stage.idle = function () { return App.started && !Cine.busy && performance.now() - touched > 1500; };
+    Stage.updaters.push(World.update, FX.update, Statues.update, Cine.update); bindInput(); bindUI(); prefs(); start(App.startFen); Stage.onresize = function () { measure(); }; measure();
+    Stage.film.fade = 1; Cine.cam.p.set(0, 1, 26); Cine.busy = true; Stage.start(); $('#loading').textContent = ''; $('#enter').hidden = false; document.body.classList.add('is-ready'); App.booted = true;
   }
-
-  function boot() {
-    cacheElements();
-    FX.init($('#fx'));
-    worker = initWorker();
-    buildBoard();
-    bindPointer();
-    bindUI();
-
-    var saved = ScoreLib.loadPrefs();
-    App.prefs = Object.assign(App.prefs, saved.prefs || saved);
-    if (saved.levelId) {
-      var found = AI.DIFFICULTIES.filter(function (d) { return d.id === saved.levelId; })[0];
-      if (found) App.level = found;
-    }
-    if (global.matchMedia && global.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      App.prefs.effects = false;
-      App.prefs.ambient = false;
-    }
-    applyPrefs();
-
-    // ?fen=... starts from a custom position, ?level=sorcerer picks the opponent
-    var params = new URLSearchParams(global.location.search);
-    var startFen = params.get('fen');
-    var levelParam = params.get('level');
-    if (levelParam) {
-      var lvl = AI.DIFFICULTIES.filter(function (d) { return d.id === levelParam; })[0];
-      if (lvl) App.level = lvl;
-    }
-    App.startFen = startFen || null;
-
-    newGame(App.level, App.startFen);
-    buildDifficultyCards($('#startLevels'), function (lv) {
-      App.level = lv;
-      ScoreLib.savePrefs(Object.assign(ScoreLib.loadPrefs(), { levelId: lv.id, prefs: App.prefs }));
-    });
-    openModal('#startModal');
-  }
-
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
-  else boot();
-
-  global.WC.App = App;
+  App.play = play; App.resolve = resolve; WC.App = App; if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })(window);
